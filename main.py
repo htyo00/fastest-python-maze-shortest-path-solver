@@ -32,49 +32,34 @@ def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
 
     Returns the shortest length, -1 for no path, or None when the
     away-move budget kmax is exceeded (caller falls back to BFS).
+    The grid is transposed when that makes the row loop shorter, and
+    flipped so moves toward E are down and right.
     """
-    lines = chunk.split(b"\n")
+    if rows > cols:
+        width = cols + 1
+        lines = [chunk[c::width] for c in range(cols)]
+        rows, cols = cols, rows
+        sr, sc = sc, sr
+        er, ec = ec, er
+    else:
+        lines = chunk.split(b"\n")
     if er < sr:
         lines = lines[::-1]
         sr = rows - 1 - sr
         er = rows - 1 - er
+    # Open-cell mask per row; bit c (value 1 << c) is column c after the
+    # possible left-right flip.  Parsing the translated line as binary
+    # puts its first character at the top bit, so the flip is exactly
+    # the choice of reversing each line before parsing or not.
     if ec < sc:
-        lines = [line[::-1] for line in lines]
         sc = cols - 1 - sc
         ec = cols - 1 - ec
-    # Open-cell mask per row; bit c (value 1 << c) is column c.
-    masks = [int(line.translate(_BITS)[::-1], 2) for line in lines]
+        masks = [int(line.translate(_BITS), 2) for line in lines]
+    else:
+        masks = [int(line.translate(_BITS)[::-1], 2) for line in lines]
     doubling = [None] * rows
-
-    def flood(r, x):
-        """Cells reachable from seeds x moving right inside row r."""
-        o = masks[r]
-        x &= o
-        if not x or x == o:
-            return x
-        y = x | ((x << 1) & o)
-        if y == x:
-            return y
-        steps = doubling[r]
-        if steps is None:
-            steps = []
-            m = o & (o << 1)
-            step = 2
-            while step < cols:
-                steps.append(m)
-                m &= m << step
-                step *= 2
-            doubling[r] = steps
-        step = 2
-        for m in steps:
-            z = y | ((y << step) & m)
-            if z == y:
-                break
-            y = z
-            step *= 2
-        return y
-
     manhattan = (er - sr) + (ec - sc)
+    ebit = 1 << ec
     seed = [0] * rows
     seed[sr] = 1 << sc
     closure = [0] * rows
@@ -82,25 +67,55 @@ def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
     while True:
         new = [0] * rows
         prev = 0
-        for r in range(rows):
-            x = seed[r] | prev
-            y = flood(r, x) if x else 0
-            new[r] = y
-            prev = y
-        if (new[er] >> ec) & 1:
-            return manhattan + 2 * k
+        # Away moves climb at most one row per layer, so rows above
+        # sr - k cannot be reached yet.
+        lo = sr - k
+        if lo < 0:
+            lo = 0
+        for r in range(lo, rows):
+            if seed is not None:
+                x = seed[r] | prev
+            else:
+                # One away move (up or left) from the last closure.
+                x = prev | (closure[r] >> 1)
+                if r + 1 < rows:
+                    x |= closure[r + 1]
+            if x:
+                o = masks[r]
+                x &= o
+                if x and x != o:
+                    y = x | ((x << 1) & o)
+                    if y != x:
+                        steps = doubling[r]
+                        if steps is None:
+                            steps = []
+                            m = o & (o << 1)
+                            step = 2
+                            while step < cols:
+                                steps.append(m)
+                                m &= m << step
+                                step *= 2
+                            doubling[r] = steps
+                        step = 2
+                        for m in steps:
+                            z = y | ((y << step) & m)
+                            if z == y:
+                                break
+                            y = z
+                            step *= 2
+                        x = y
+                new[r] = x
+                prev = x
+                if r == er and x & ebit:
+                    return manhattan + 2 * k
+            else:
+                prev = 0
         if new == closure:
             return -1
         if k >= kmax:
             return None
         closure = new
-        # One away move (up or left) from the closure seeds the next layer.
-        seed = [0] * rows
-        for r in range(rows):
-            v = closure[r] >> 1
-            if r + 1 < rows:
-                v |= closure[r + 1]
-            seed[r] = v
+        seed = None
         k += 1
 
 
@@ -185,7 +200,7 @@ def solve(chunk):
         # Budget the layered search so abandoning it stays cheap next to
         # the BFS it would replace: roughly a tenth of the open cells in
         # row-layer passes.
-        kmax = (cells - walls) // (10 * rows)
+        kmax = (cells - walls) // (10 * min(rows, cols))
         if kmax < 4:
             kmax = 4
         ans = layered(chunk, rows, cols, sr, sc, er, ec, kmax)
