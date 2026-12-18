@@ -119,7 +119,7 @@ def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
         k += 1
 
 
-def bidirectional(chunk, cols, s, e):
+def bidirectional(chunk, cols, s, e, budget=None):
     """Bidirectional level BFS on a wall-padded bytearray grid.
 
     The smaller frontier expands each level.  A frontier of one cell
@@ -142,6 +142,7 @@ def bidirectional(chunk, cols, s, e):
     mark_a = 0
     mark_b = 1
     cooldown = 0
+    expanded = 0
     while front_a and front_b:
         if len(front_b) < len(front_a):
             front_a, front_b = front_b, front_a
@@ -235,8 +236,14 @@ def bidirectional(chunk, cols, s, e):
                 grid[found] = mark_a
                 p = found
                 dist_a += 1
+                if budget is not None and not dist_a & 1023 \
+                        and dist_a + dist_b > budget:
+                    return None
             if not front_a:
                 continue
+        expanded += len(front_a)
+        if budget is not None and expanded > budget:
+            return None
         nxt = []
         append = nxt.append
         for p in front_a:
@@ -297,9 +304,16 @@ def solve(chunk):
     cells = rows * cols
     if cells >= 3000 and walls * 20 < cells * 9:  # wall share below 45%
         # Budget the layered search so abandoning it stays cheap next to
-        # the BFS it would replace: roughly a tenth of the open cells in
-        # row-layer passes.
-        kmax = (cells - walls) // (10 * min(rows, cols))
+        # the BFS it would replace.  Sparse mazes (a wall line with one
+        # gap, a door in a rectangle) can need many away moves while a
+        # cell-by-cell BFS would visit nearly every open cell, so they
+        # get a far larger budget.  Denser mazes keep a tight budget.
+        if walls * 20 < cells:  # below 5% walls
+            kmax = (cells - walls) // min(rows, cols)
+        elif walls * 20 < cells * 3:  # below 15% walls
+            kmax = (cells - walls) // (4 * min(rows, cols))
+        else:
+            kmax = (cells - walls) // (10 * min(rows, cols))
         if kmax < 4:
             kmax = 4
         ans = layered(chunk, rows, cols, sr, sc, er, ec, kmax)
