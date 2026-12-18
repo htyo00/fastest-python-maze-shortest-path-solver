@@ -1,0 +1,228 @@
+"""Fastest maze shortest-path solver.
+
+Reads every maze from the single file in /input and writes one answer
+per maze to the matching file in /output (stdin/stdout when run by hand).
+
+Method, per maze:
+  * A shortest path of length L has L = Manhattan(S, E) + 2k, where k is
+    the number of moves that step away from E.  For small k we find the
+    least k by layered bitmask DP: layer k is the set of cells reachable
+    with at most k away moves, closed under moves toward E.  The closure
+    is one pass over the rows; each row is a Python int bitmask and the
+    rightward flood inside a row uses doubling shifts.  This solves open,
+    sparse, lattice and moderately walled mazes in a few row passes
+    instead of visiting every cell in Python.
+  * When k would be large (perfect mazes, long corridors, dense walls)
+    the layered search is abandoned after a bounded budget and a
+    bidirectional level BFS over a wall-padded bytearray grid, always
+    expanding the smaller frontier, finishes the maze.  That search
+    visits each cell at most once and handles no-path mazes by
+    exhausting the smaller component first.
+"""
+
+import os
+import sys
+
+# Byte translation for building row masks: open cells become '1'.
+_BITS = bytes(49 if i in (46, 83, 69) else 48 for i in range(256))
+
+
+def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
+    """Least away-move count via layered bitmask DP.
+
+    Returns the shortest length, -1 for no path, or None when the
+    away-move budget kmax is exceeded (caller falls back to BFS).
+    """
+    lines = chunk.split(b"\n")
+    if er < sr:
+        lines = lines[::-1]
+        sr = rows - 1 - sr
+        er = rows - 1 - er
+    if ec < sc:
+        lines = [line[::-1] for line in lines]
+        sc = cols - 1 - sc
+        ec = cols - 1 - ec
+    # Open-cell mask per row; bit c (value 1 << c) is column c.
+    masks = [int(line.translate(_BITS)[::-1], 2) for line in lines]
+    doubling = [None] * rows
+
+    def flood(r, x):
+        """Cells reachable from seeds x moving right inside row r."""
+        o = masks[r]
+        x &= o
+        if not x or x == o:
+            return x
+        y = x | ((x << 1) & o)
+        if y == x:
+            return y
+        steps = doubling[r]
+        if steps is None:
+            steps = []
+            m = o & (o << 1)
+            step = 2
+            while step < cols:
+                steps.append(m)
+                m &= m << step
+                step *= 2
+            doubling[r] = steps
+        step = 2
+        for m in steps:
+            z = y | ((y << step) & m)
+            if z == y:
+                break
+            y = z
+            step *= 2
+        return y
+
+    manhattan = (er - sr) + (ec - sc)
+    seed = [0] * rows
+    seed[sr] = 1 << sc
+    closure = [0] * rows
+    k = 0
+    while True:
+        new = [0] * rows
+        prev = 0
+        for r in range(rows):
+            x = seed[r] | prev
+            y = flood(r, x) if x else 0
+            new[r] = y
+            prev = y
+        if (new[er] >> ec) & 1:
+            return manhattan + 2 * k
+        if new == closure:
+            return -1
+        if k >= kmax:
+            return None
+        closure = new
+        # One away move (up or left) from the closure seeds the next layer.
+        seed = [0] * rows
+        for r in range(rows):
+            v = closure[r] >> 1
+            if r + 1 < rows:
+                v |= closure[r + 1]
+            seed[r] = v
+        k += 1
+
+
+def bidirectional(chunk, cols, s, e):
+    """Bidirectional level BFS on a wall-padded bytearray grid."""
+    width = cols + 1
+    grid = bytearray(b"#" * width + chunk + b"\n" + b"#" * width)
+    s += width
+    e += width
+    grid[s] = 0
+    grid[e] = 1
+    front_a = [s]
+    front_b = [e]
+    dist_a = 0
+    dist_b = 0
+    mark_a = 0
+    mark_b = 1
+    while front_a and front_b:
+        if len(front_b) < len(front_a):
+            front_a, front_b = front_b, front_a
+            dist_a, dist_b = dist_b, dist_a
+            mark_a, mark_b = mark_b, mark_a
+        nxt = []
+        append = nxt.append
+        for p in front_a:
+            n = p - 1
+            v = grid[n]
+            if v == 46:  # '.'
+                grid[n] = mark_a
+                append(n)
+            elif v == mark_b:
+                return dist_a + dist_b + 1
+            n = p + 1
+            v = grid[n]
+            if v == 46:
+                grid[n] = mark_a
+                append(n)
+            elif v == mark_b:
+                return dist_a + dist_b + 1
+            n = p - width
+            v = grid[n]
+            if v == 46:
+                grid[n] = mark_a
+                append(n)
+            elif v == mark_b:
+                return dist_a + dist_b + 1
+            n = p + width
+            v = grid[n]
+            if v == 46:
+                grid[n] = mark_a
+                append(n)
+            elif v == mark_b:
+                return dist_a + dist_b + 1
+        front_a = nxt
+        dist_a += 1
+    return -1
+
+
+def solve(chunk):
+    nl = chunk.find(b"\n")
+    cols = nl if nl >= 0 else len(chunk)
+    width = cols + 1
+    rows = (len(chunk) + 1) // width if nl >= 0 else 1
+    s = chunk.find(b"S")
+    e = chunk.find(b"E")
+    sr, sc = divmod(s, width)
+    er, ec = divmod(e, width)
+    manhattan = abs(er - sr) + abs(ec - sc)
+    if manhattan == 1:
+        return 1
+    if rows == 1:
+        lo, hi = (s, e) if s < e else (e, s)
+        return -1 if b"#" in chunk[lo:hi] else manhattan
+    if cols == 1:
+        lo, hi = (s, e) if s < e else (e, s)
+        return -1 if b"#" in chunk[lo:hi:width] else manhattan
+    walls = chunk.count(b"#")
+    if walls == 0:
+        return manhattan
+    cells = rows * cols
+    if cells >= 3000 and walls * 20 < cells * 9:  # wall share below 45%
+        # Budget the layered search so abandoning it stays cheap next to
+        # the BFS it would replace: roughly a tenth of the open cells in
+        # row-layer passes.
+        kmax = (cells - walls) // (10 * rows)
+        if kmax < 4:
+            kmax = 4
+        ans = layered(chunk, rows, cols, sr, sc, er, ec, kmax)
+        if ans is not None:
+            return ans
+    return bidirectional(chunk, cols, s, e)
+
+
+def main():
+    out_path = None
+    try:
+        names = os.listdir("/input")
+    except OSError:
+        names = []
+    if names:
+        name = names[0]
+        with open("/input/" + name, "rb") as fh:
+            data = fh.read()
+        out_path = "/output/" + name.rsplit(".", 1)[0] + ".out"
+    else:
+        data = sys.stdin.buffer.read()
+    answers = []
+    if data.strip():
+        for chunk in data.split(b"\n\n"):
+            if chunk.endswith(b"\n"):
+                chunk = chunk[:-1]
+            if chunk:
+                answers.append(str(solve(chunk)))
+    text = "\n".join(answers)
+    if text:
+        text += "\n"
+    if out_path is not None:
+        with open(out_path, "w") as fh:
+            fh.write(text)
+    else:
+        sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    main()
