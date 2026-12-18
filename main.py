@@ -119,7 +119,7 @@ def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
         k += 1
 
 
-def bidirectional(chunk, cols, s, e, budget=None):
+def bidirectional(chunk, cols, s, e):
     """Bidirectional level BFS on a wall-padded bytearray grid.
 
     The smaller frontier expands each level.  A frontier of one cell
@@ -142,7 +142,6 @@ def bidirectional(chunk, cols, s, e, budget=None):
     mark_a = 0
     mark_b = 1
     cooldown = 0
-    expanded = 0
     while front_a and front_b:
         if len(front_b) < len(front_a):
             front_a, front_b = front_b, front_a
@@ -236,14 +235,8 @@ def bidirectional(chunk, cols, s, e, budget=None):
                 grid[found] = mark_a
                 p = found
                 dist_a += 1
-                if budget is not None and not dist_a & 1023 \
-                        and dist_a + dist_b > budget:
-                    return None
             if not front_a:
                 continue
-        expanded += len(front_a)
-        if budget is not None and expanded > budget:
-            return None
         nxt = []
         append = nxt.append
         for p in front_a:
