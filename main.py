@@ -120,7 +120,15 @@ def layered(chunk, rows, cols, sr, sc, er, ec, kmax):
 
 
 def bidirectional(chunk, cols, s, e):
-    """Bidirectional level BFS on a wall-padded bytearray grid."""
+    """Bidirectional level BFS on a wall-padded bytearray grid.
+
+    The smaller frontier expands each level.  A frontier of one cell
+    walks its corridor cell by cell without allocating a level list,
+    and every 16 walk steps it tries to jump a long straight corridor
+    in one slice operation: the jump is taken only when the segment
+    ahead is open, unvisited, and has no side opening before its last
+    cell, so the walked distance stays exact.
+    """
     width = cols + 1
     grid = bytearray(b"#" * width + chunk + b"\n" + b"#" * width)
     s += width
@@ -133,17 +141,108 @@ def bidirectional(chunk, cols, s, e):
     dist_b = 0
     mark_a = 0
     mark_b = 1
+    cooldown = 0
     while front_a and front_b:
         if len(front_b) < len(front_a):
             front_a, front_b = front_b, front_a
             dist_a, dist_b = dist_b, dist_a
             mark_a, mark_b = mark_b, mark_a
+        if len(front_a) == 1:
+            p = front_a[0]
+            while True:
+                found = -1
+                count = 0
+                n = p - 1
+                v = grid[n]
+                if v == 46:  # '.'
+                    found = n
+                    count = 1
+                elif v == mark_b:
+                    return dist_a + dist_b + 1
+                n = p + 1
+                v = grid[n]
+                if v == 46:
+                    found = n
+                    count += 1
+                elif v == mark_b:
+                    return dist_a + dist_b + 1
+                n = p - width
+                v = grid[n]
+                if v == 46:
+                    found = n
+                    count += 1
+                elif v == mark_b:
+                    return dist_a + dist_b + 1
+                n = p + width
+                v = grid[n]
+                if v == 46:
+                    found = n
+                    count += 1
+                elif v == mark_b:
+                    return dist_a + dist_b + 1
+                if count != 1:
+                    front_a = [p] if count else []
+                    break
+                step = found - p
+                if cooldown:
+                    cooldown -= 1
+                elif not dist_a & 15 and 0 <= p + 8 * step < len(grid) \
+                        and grid[p + 2 * step] == 46 \
+                        and grid[p + 4 * step] == 46 \
+                        and grid[p + 8 * step] == 46:
+                    if step == 1:
+                        seg = bytes(grid[p:p + width])
+                        side1 = bytes(grid[p - width:p])
+                        side2 = bytes(grid[p + width:p + 2 * width])
+                    elif step == -1:
+                        seg = bytes(grid[p - width + 1:p + 1][::-1])
+                        side1 = bytes(grid[p - 2 * width + 1:p - width + 1][::-1])
+                        side2 = bytes(grid[p + 1:p + width + 1][::-1])
+                    elif step == width:
+                        seg = bytes(grid[p::width])
+                        side1 = bytes(grid[p - 1::width])
+                        side2 = bytes(grid[p + 1::width])
+                    else:
+                        seg = bytes(grid[p::-width])
+                        side1 = bytes(grid[p - 1::-width])
+                        side2 = bytes(grid[p + 1::-width])
+                    stop = len(seg)
+                    for bad in (35, 10, mark_a, mark_b):
+                        i = seg.find(bad, 1)
+                        if 0 <= i < stop:
+                            stop = i
+                    ok = True
+                    for side in (side1, side2):
+                        part = side[:stop - 1]
+                        if part.count(35) + part.count(10) != len(part):
+                            ok = False
+                            break
+                    if ok and stop > 2:
+                        q = p + (stop - 1) * step
+                        mark = bytes([mark_a]) * stop
+                        if step == 1:
+                            grid[p:q + 1] = mark
+                        elif step == -1:
+                            grid[q:p + 1] = mark
+                        elif step == width:
+                            grid[p:q + 1:width] = mark
+                        else:
+                            grid[q:p + 1:width] = mark
+                        dist_a += stop - 1
+                        p = q
+                        continue
+                    cooldown = 32
+                grid[found] = mark_a
+                p = found
+                dist_a += 1
+            if not front_a:
+                continue
         nxt = []
         append = nxt.append
         for p in front_a:
             n = p - 1
             v = grid[n]
-            if v == 46:  # '.'
+            if v == 46:
                 grid[n] = mark_a
                 append(n)
             elif v == mark_b:
